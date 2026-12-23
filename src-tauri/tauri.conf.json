@@ -35,6 +35,11 @@
     ],
     "category": "Productivity",
     "shortDescription": "本地 epub 电子书阅读器",
-    "longDescription": "导入本地 epub 书籍，支持多色高亮与下划线、书签管理、字体与主题设置、文字与图片复制。"
+    "longDescription": "导入本地 epub 书籍，支持多色高亮与下划线、书签管理、字体与主题设置、文字与图片复制。",
+    "windows": {
+      "wix": {
+        "language": "zh-CN"
+      }
+    }
   }
 }
