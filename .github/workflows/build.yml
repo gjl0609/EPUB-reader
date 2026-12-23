@@ -86,6 +86,8 @@ jobs:
           workspaces: src-tauri -> target
 
       - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
       - name: 安装 Android SDK / NDK 并设置环境变量
         run: |
           yes | sdkmanager --licenses > /dev/null || true
