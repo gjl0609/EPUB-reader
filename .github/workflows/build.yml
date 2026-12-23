@@ -1,0 +1,135 @@
+name: 打包 叶读 (Windows / Android)
+
+# 手动触发：Actions 页 -> Run workflow，可只打一端
+# 打 tag（如 v1.0.0）会自动构建并把安装包附加到 GitHub Release
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 打包平台
+        type: choice
+        default: all
+        options: [all, windows, android]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # tag 触发时上传 Release 资产
+
+jobs:
+  # ---------------- Windows：windows-latest 自带 Rust / MSVC / WebView2，无需额外安装 ----------------
+  windows:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.platform != 'android'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      # beforeBuildCommand(npm run build) 由 tauri build 自动执行，产出 dist 后再打 msi/nsis
+      - name: 构建 Windows 安装包
+        run: npx tauri build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leaf-reader-windows
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+
+      - name: 发布到 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+
+  # ---------------- Android：需要 JDK17 + Android SDK/NDK + Rust android targets ----------------
+  # 配了 ANDROID_KEY_BASE64 等 secrets -> 出已签名 release APK
+  # 未配置 -> 出 debug APK（用 debug 签名，可直接安装，仅不能上架）
+  android:
+    needs: windows
+    if: always() && (github.event_name != 'workflow_dispatch' || github.event.inputs.platform != 'windows')
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEY_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - uses: android-actions/setup-android@v3
+      - name: 安装 Android SDK / NDK 并设置环境变量
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      # 仓库 .gitignore 忽略了 src-tauri/gen/，所以每次 CI 干净生成 Android 工程
+      - name: 生成 Android 工程
+        run: npx tauri android init --ci --skip-targets-install
+
+      - name: 配置 release 签名
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+        run: |
+          cd src-tauri/gen/android
+          echo "keyAlias=$ANDROID_KEY_ALIAS" > keystore.properties
+          echo "password=$ANDROID_KEY_PASSWORD" >> keystore.properties
+          echo "$ANDROID_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+          echo "storeFile=$RUNNER_TEMP/keystore.jks" >> keystore.properties
+          # Tauri 生成的 Gradle 模板默认不含 signingConfigs，按官方签名文档注入
+          python3 "$GITHUB_WORKSPACE/.github/scripts/patch-gradle-signing.py"
+
+      - name: 构建 APK（已签名 release）
+        if: env.HAS_KEYSTORE == 'true'
+        run: npx tauri android build --ci --apk
+
+      - name: 构建 APK（debug）
+        if: env.HAS_KEYSTORE != 'true'
+        run: npx tauri android build --ci --apk --debug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leaf-reader-android
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+      - name: 发布到 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
