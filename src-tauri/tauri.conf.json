@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "叶读",
+  "version": "1.0.0",
+  "identifier": "com.workbuddy.leafreader",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "叶读 · 电子书阅读器",
+        "width": 1100,
+        "height": 760,
+        "minWidth": 420,
+        "minHeight": 560,
+        "backgroundColor": "#FAF8F3"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "category": "Productivity",
+    "shortDescription": "本地 epub 电子书阅读器",
+    "longDescription": "导入本地 epub 书籍，支持多色高亮与下划线、书签管理、字体与主题设置、文字与图片复制。"
+  }
+}
