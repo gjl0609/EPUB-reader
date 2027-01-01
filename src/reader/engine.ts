@@ -1,4 +1,5 @@
 import ePub, { type Book, type Contents, type Location, type Rendition } from "epubjs";
+import { getLocations, saveLocations } from "../db";
 import { THEMES, type Mark, type SearchHit, type Settings } from "../types";
 
 export interface EngineEvents {
@@ -23,7 +24,7 @@ export class ReaderEngine {
 
   constructor(private host: HTMLElement, private events: EngineEvents) {}
 
-  async open(blob: Blob, cfi: string | undefined, settings: Settings) {
+  async open(blob: Blob, cfi: string | undefined, settings: Settings, bookId: string) {
     this.book = ePub(await blob.arrayBuffer());
     await this.book.ready;
     if (this.disposed) return;
@@ -37,9 +38,22 @@ export class ReaderEngine {
     this.applySettings(settings);
     await this.rendition.display(cfi);
     if (this.disposed) return;
-    // 位置表用于全书百分比与进度条跳转，后台生成不阻塞阅读
+
+    // 位置表生成很慢：首次后台生成并缓存，之后打开直接 load，进度条立即可用
+    try {
+      const cached = await getLocations(bookId);
+      if (this.disposed) return;
+      if (cached) {
+        this.book.locations.load(cached);
+        this.events.onLocationsReady();
+        return;
+      }
+    } catch { /* 缓存不可用时退回重新生成 */ }
+
     this.book.locations.generate(800).then(() => {
-      if (!this.disposed) this.events.onLocationsReady();
+      if (this.disposed) return;
+      try { void saveLocations(bookId, this.book!.locations.save()); } catch { /* 忽略写入失败 */ }
+      this.events.onLocationsReady();
     }).catch(() => {});
   }
 
@@ -54,14 +68,17 @@ export class ReaderEngine {
       const iframe = contents.document.defaultView?.frameElement as HTMLIFrameElement | null;
       const base = iframe?.getBoundingClientRect();
       const host = this.host.getBoundingClientRect();
+      // 工具条用 position:fixed 定位在视口坐标系，不要再减去 host 偏移
       this.events.onSelected(cfi, text, {
-        x: (base?.left ?? host.left) + rect.left + rect.width / 2 - host.left,
-        y: (base?.top ?? host.top) + rect.top - host.top,
+        x: (base?.left ?? host.left) + rect.left + rect.width / 2,
+        y: (base?.top ?? host.top) + rect.top,
       });
     });
     r.on("markClicked", (cfi: string) => this.events.onMarkClicked(cfi));
     r.on("keydown", (e: KeyboardEvent) => this.events.onKey(e));
     r.on("click", (e: MouseEvent) => this.events.onClick(e));
+    // 标注按章节重绘后要重新修正 marks-pane 生成的 SVG（下划线颜色 / rect 描边）
+    r.hooks.render.register(() => requestAnimationFrame(() => this.decorateMarks()));
     r.hooks.content.register((contents: Contents) => {
       this.injectStyle(contents.document);
       const doc = contents.document;
@@ -81,7 +98,8 @@ export class ReaderEngine {
     const t = THEMES[s.theme];
     const family = s.fontFamily ? `font-family: ${s.fontFamily} !important;` : "";
     return `
-      html, body { background: ${t.bg} !important; color: ${t.fg} !important; }
+      /* 让 iframe 内容透明，标注 SVG 才能置于文字下方而不糊字；底色由 .reader-stage 提供 */
+      html, body { background: transparent !important; color: ${t.fg} !important; }
       body {
         ${family}
         font-size: ${s.fontSize}px !important;
@@ -132,11 +150,37 @@ export class ReaderEngine {
   addMark(mark: Mark) {
     const r = this.rendition;
     if (!r) return;
+    // underline 的 <g> 不能带 stroke：marks-pane 的点击区 rect 会继承它描成"框"
     const styles = mark.type === "highlight"
-      ? { fill: mark.color, "fill-opacity": "0.36", "mix-blend-mode": "multiply" }
-      : { stroke: mark.color, "stroke-opacity": "0.95", "stroke-width": "2", "mix-blend-mode": "multiply" };
+      ? { fill: mark.color, "fill-opacity": "0.42" }
+      : { stroke: "none", "stroke-opacity": "0", "mix-blend-mode": "normal" };
     const fn = mark.type === "highlight" ? r.annotations.highlight : r.annotations.underline;
-    fn.call(r.annotations, mark.cfi, { id: mark.id }, undefined, "leaf-mark", styles);
+    fn.call(r.annotations, mark.cfi,
+      { id: mark.id, color: mark.color, type: mark.type }, undefined, "leaf-mark", styles);
+    this.decorateMarks();
+  }
+
+  /** 修正 marks-pane 生成的 SVG：下划线是彩色细线，高亮是无描边的色块 */
+  private decorateMarks() {
+    this.host.querySelectorAll<SVGGElement>('g[ref="leaf-mark"]').forEach((g) => {
+      const color = g.dataset.color || "#f0c33c";
+      if (g.dataset.type === "underline") {
+        g.removeAttribute("stroke");
+        g.removeAttribute("stroke-width");
+        g.removeAttribute("stroke-opacity");
+        g.querySelectorAll("rect").forEach((rect) => rect.setAttribute("stroke", "none"));
+        g.querySelectorAll("line").forEach((line) => {
+          line.setAttribute("stroke", color);
+          line.setAttribute("stroke-width", "2");
+          line.setAttribute("stroke-opacity", "0.95");
+        });
+      } else {
+        g.querySelectorAll("rect").forEach((rect) => {
+          rect.setAttribute("fill", color);
+          rect.setAttribute("stroke", "none");
+        });
+      }
+    });
   }
 
   removeMark(mark: Mark) {
@@ -176,9 +220,28 @@ export class ReaderEngine {
   }
 
   currentPercentage(): number {
-    const cfi = this.currentCfi();
-    if (!cfi || !this.book?.locations.length()) return 0;
-    return this.book.locations.percentageFromCfi(cfi);
+    const loc = this.rendition?.location;
+    if (!loc) return 0;
+    if (this.book?.locations.length()) {
+      const exact = this.book.locations.percentageFromCfi(loc.start.cfi);
+      if (exact != null) return exact;
+    }
+    return this.estimatePercentage();
+  }
+
+  /** 位置表未就绪时按 spine 章节 + 章内页序立即估算，避免进度显示为 0 */
+  private estimatePercentage(): number {
+    const loc = this.rendition?.location;
+    const spine = this.book?.spine;
+    if (!loc || !spine) return 0;
+    const first = Number(spine.first().index);
+    const last = Number(spine.last().index);
+    const index = Number(loc.start.index);
+    if (![first, last, index].every(Number.isFinite)) return 0;
+    const total = Math.max(1, last - first + 1);
+    const d = loc.start.displayed as { page?: number; total?: number } | undefined;
+    const within = d?.total && d.total > 1 ? Math.min(1, ((d.page ?? 1) - 1) / d.total) : 0;
+    return Math.min(1, Math.max(0, (index - first + within) / total));
   }
 
   toc(): Array<{ href: string; label: string }> {

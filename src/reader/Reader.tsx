@@ -39,7 +39,6 @@ export default function Reader({ bookId, settings, onSettings, onBack }: Props) 
   const [progress, setProgress] = useState(0);
   const [chapter, setChapter] = useState("");
   const [locationsReady, setLocationsReady] = useState(false);
-  const [toolbar, setToolbar] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [searching, setSearching] = useState(false);
@@ -61,7 +60,7 @@ export default function Reader({ bookId, settings, onSettings, onBack }: Props) 
       setMeta(m); setMarks(mk); setBookmarks(bm); setProgress(m.progress);
       const engine = new ReaderEngine(hostRef.current!, {
         onLocation: (loc: Location) => {
-          const p = engineRef.current?.currentPercentage() ?? loc.start.percentage ?? 0;
+          const p = engineRef.current?.currentPercentage() ?? 0;
           setProgress(p);
           setChapter(engineRef.current?.chapterOf(loc.start.href) ?? "");
           const cfi = loc.start.cfi;
@@ -79,11 +78,9 @@ export default function Reader({ bookId, settings, onSettings, onBack }: Props) 
           const t = e.target as Element | null;
           if (t?.closest?.("a") || t?.tagName === "IMG" || t?.closest?.("svg")) return;
           if (e.view?.getSelection?.()?.toString()) return;
+          // 点击正文只收起浮层，不再触发翻页 / 隐藏工具栏，保证控制方式一致
           setSelection(null);
-          const w = hostRef.current?.clientWidth ?? window.innerWidth;
-          if (e.clientX < w * 0.28) engineRef.current?.prev();
-          else if (e.clientX > w * 0.72) engineRef.current?.next();
-          else setToolbar((v) => !v);
+          setActiveMark(null);
         },
         onLocationsReady: () => {
           setLocationsReady(true);
@@ -96,7 +93,7 @@ export default function Reader({ bookId, settings, onSettings, onBack }: Props) 
       });
       engineRef.current = engine;
       try {
-        await engine.open(blob, m.cfi, settingsRef.current);
+        await engine.open(blob, m.cfi, settingsRef.current, bookId);
         if (cancelled) return;
         setToc(engine.toc());
         mk.forEach((a) => engine.addMark(a));
@@ -220,7 +217,7 @@ export default function Reader({ bookId, settings, onSettings, onBack }: Props) 
 
   return (
     <div className="reader">
-      <header className={`reader-top ${toolbar ? "" : "hidden"}`}>
+      <header className="reader-top">
         <button className="btn ghost" onClick={onBack}>← 书架</button>
         <div className="reader-title"><strong title={meta?.title}>{meta?.title ?? "载入中"}</strong><small>{chapter}</small></div>
         <div className="top-actions">
@@ -234,11 +231,14 @@ export default function Reader({ bookId, settings, onSettings, onBack }: Props) 
 
       <div className="reader-stage">
         <div className="epub-host" ref={hostRef} />
+        {/* 明确的翻页热区：只在两侧窄条点击才翻页，正文点击不会误翻 */}
+        <button className="page-hotspot left" title="上一页（←）" aria-label="上一页" onClick={() => engineRef.current?.prev()}>‹</button>
+        <button className="page-hotspot right" title="下一页（→）" aria-label="下一页" onClick={() => engineRef.current?.next()}>›</button>
         {loading && <div className="center-hint">正在打开书籍…</div>}
         {error && <div className="center-hint error">{error}</div>}
       </div>
 
-      <footer className={`reader-bottom ${toolbar ? "" : "hidden"}`}>
+      <footer className="reader-bottom">
         <button className="btn ghost" onClick={() => engineRef.current?.prev()}>← 上一页</button>
         <div className="progress-wrap">
           <input type="range" min="0" max="100" value={Math.round(progress * 100)} disabled={!locationsReady}
@@ -266,7 +266,6 @@ export default function Reader({ bookId, settings, onSettings, onBack }: Props) 
       {image && <ImageViewer src={image} onClose={() => setImage(null)} />}
       {panel && <SidePanel ctx={panelCtx} />}
       {toast && <div className="toast">{toast}</div>}
-      {!toolbar && <button className="toolbar-toggle" onClick={() => setToolbar(true)}>显示工具栏</button>}
       <div className="legend" title="标注颜色">{MARK_COLORS.map((c) => <i key={c.value} style={{ background: c.value }} />)}</div>
     </div>
   );

@@ -51,9 +51,10 @@ export async function getBookFile(id: string) {
 
 export async function deleteBook(id: string) {
   const d = await db();
-  const tx = d.transaction(["books", "files", "marks", "bookmarks"], "readwrite");
+  const tx = d.transaction(["books", "files", "marks", "bookmarks", "kv"], "readwrite");
   await tx.objectStore("books").delete(id);
   await tx.objectStore("files").delete(id);
+  await tx.objectStore("kv").delete(`locations:${id}`);
   for (const store of ["marks", "bookmarks"] as const) {
     const idx = tx.objectStore(store).index("by-book");
     let cursor = await idx.openCursor(id);
@@ -69,7 +70,18 @@ export async function touchBook(id: string, cfi: string, progress: number) {
   const d = await db();
   const meta = await d.get("books", id);
   if (!meta) return;
-  await d.put("books", { ...meta, cfi, progress, lastReadAt: Date.now() });
+  // 位置表尚未就绪时不要用一个临时的 0 覆盖已有进度
+  const next = progress > 0 ? progress : meta.progress;
+  await d.put("books", { ...meta, cfi, progress: next, lastReadAt: Date.now() });
+}
+
+/** 位置表生成很慢，生成一次后缓存，下次打开书籍立即恢复精确进度 */
+export async function getLocations(bookId: string): Promise<string | undefined> {
+  return (await db()).get("kv", `locations:${bookId}`);
+}
+
+export async function saveLocations(bookId: string, json: string) {
+  await (await db()).put("kv", json, `locations:${bookId}`);
 }
 
 export async function listMarks(bookId: string): Promise<Mark[]> {

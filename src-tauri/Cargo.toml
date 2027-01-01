@@ -13,3 +13,12 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+
+# 体积优化：Android APK 里最大的就是 libleaf_reader_lib.so
+# debug 构建带符号且不优化，是 APK 膨胀到 100MB 的主因
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
